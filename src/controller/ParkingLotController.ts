@@ -1,82 +1,130 @@
 import DefaultParkingStrategy from "../model/DefaultParkingStrategy";
-import ParkingLot from "../model/ParkingLot";
 import RandomParkingStrategy from "../model/RandomParkingStrategy";
+import ParkingLot from "../model/ParkingLot";
 import Vehicle from "../model/Vehicle";
+import TicketController from "./TicketController";
 import { ISlot, VehicleType } from "../types";
 
-export class ParkingLotController{
-    parkingLot!:ParkingLot;
-    createParkingLot(id:string, totalFloors:number, totalSlots:number){
-        if(this.parkingLot){
-            throw new Error("ParkingLot already Exists");
-        }
+const RATES: Record<VehicleType, number> = {
+  [VehicleType.TRUCK]: 30,
+  [VehicleType.BIKE]: 10,
+  [VehicleType.CAR]: 20,
+  [VehicleType.EV_CAR]: 25,
+};
 
-        this.parkingLot = new ParkingLot(id, new DefaultParkingStrategy);
+export class ParkingLotController {
+  parkingLot!: ParkingLot;
 
-        this.parkingLot.addFloors(totalFloors);
+  createParkingLot(
+    id: string,
+    totalFloors: number,
+    totalSlots: number,
+    strategy: "default" | "random" = "default"
+  ) {
+    if (this.parkingLot) throw new Error("Parking lot already exists");
 
-        const floors = this.parkingLot.floors;
+    const strategyInstance =
+      strategy === "random"
+        ? new RandomParkingStrategy()
+        : new DefaultParkingStrategy();
+    this.parkingLot = new ParkingLot(id, strategyInstance);
+    this.parkingLot.addFloors(totalFloors);
 
-        floors.forEach((floor) => {
-            for(let index=0; index<totalSlots; index++){
-                const vehicleType = index === 0? VehicleType.TRUCK : index <=2 ? VehicleType.BIKE : VehicleType.CAR;
+    this.parkingLot.floors.forEach((floor) => {
+      for (let i = 0; i < totalSlots; i++) {
+        let vehicleType: VehicleType = VehicleType.CAR;
+        let isReserved = false;
 
-                floor.addSlot(vehicleType);
-            }
-        });
+        if (i === 0) vehicleType = VehicleType.TRUCK;
+        else if (i === 1) {
+          vehicleType = VehicleType.EV_CAR;
+          isReserved = true;
+        } else if (i <= 3) vehicleType = VehicleType.BIKE;
 
-        return `Created parking lot ${totalFloors} floors and ${totalSlots} slots per floor`;
+        floor.addSlot(vehicleType, isReserved);
+      }
+    });
+
+    return `Created parking lot with ${totalFloors} floors and ${totalSlots} slots per floor`;
+  }
+
+  parkVehicle(vType: string, regNo: string, color: string) {
+    const vehicleType = VehicleType[vType as keyof typeof VehicleType];
+    const vehicle = new Vehicle(vehicleType, regNo, color);
+    const ticket = this.parkingLot.parkVehicle(vehicle);
+    if (!ticket) return "Parking Lot Full";
+
+    ticket.entryTime = new Date();
+    TicketController.tickets.set(ticket.id, ticket);
+    return `Parked vehicle. Ticket ID: ${ticket.id}`;
+  }
+
+  unparkVehicle(ticketId: string) {
+    const ticket = TicketController.getTicketWithId(ticketId);
+    if (!ticket) return "Invalid Ticket";
+
+    const exitTime = new Date();
+    const duration = Math.ceil(
+      (exitTime.getTime() - ticket.entryTime.getTime()) / (1000 * 60 * 60)
+    );
+    const fee = RATES[ticket.vehicle.type] * duration;
+
+    this.parkingLot.unParkVehicle(ticketId); // clear slot
+    TicketController.deleteTicket(ticketId);
+
+    return `Unparked vehicle ${ticket.vehicle.registrationNumber} from slot ${ticketId}. Duration: ${duration} hour(s). Fee: ${fee} units.`;
+  }
+
+  display(displayType: string, vType: string) {
+    const vehicleType = VehicleType[vType as keyof typeof VehicleType];
+    let data;
+
+    switch (displayType) {
+      case "free_slots":
+      case "free_count":
+        data = this.parkingLot.getFreeSlots(
+          vehicleType,
+          displayType === "free_slots"
+        );
+        break;
+      case "occupied_slots":
+        data = this.parkingLot.getOccupiedSlots(vehicleType);
+        break;
+      default:
+        return "Invalid display command";
     }
 
-    parkVehicle(vType: string, regNo: string, color: string) {
-        const vehicleType = VehicleType[vType as keyof typeof VehicleType];
-        const vehicle = new Vehicle(vehicleType, regNo, color);
-        const ticket = this.parkingLot.parkVehicle(vehicle);
-        if (ticket) {
-            // this.tickets.push(ticket);
-            return `Parked vehicle. Ticket ID: ${ticket.id}`;
-        }
-        return "Parking Lot Full";
+    let resp = "";
+    for (const [floor, slotsOrCount] of Object.entries(data)) {
+      resp +=
+        printSlotsData(displayType, vehicleType, floor, slotsOrCount) + "\n";
     }
-
-    unparkVehicle(ticketId: string) {
-        return this.parkingLot.unParkVehicle(ticketId);
-    }
-
-    display(displayType: string, vType: string) {
-        // console.log(displayType, vType);
-        const vehicleType = VehicleType[vType as keyof typeof VehicleType];
-        // console.log(vehicleType);
-        let data;
-        switch(displayType) {
-            case 'free_slots':
-            case 'free_count':
-                data = this.parkingLot.getFreeSlots(vehicleType, displayType === 'free_slots');
-                break;
-            case 'occupied_slots':
-                data = this.parkingLot.getOccupiedSlots(vehicleType);
-                break;
-        }
-
-        let resp = '';
-        if (data) {
-            Object.entries(data).forEach(d => {
-                const [floor, slotsOrCount] = d;
-                resp += printSlotsData(displayType, vehicleType, floor, slotsOrCount) + '\n';
-            })
-        }
-        return resp;
-    }
-    
+    return resp.trim();
+  }
 }
 
-function printSlotsData(displayType: string, vehicleType: string, floor: string, slotsOrCount?: Array<ISlot> | number) {
-    switch(displayType) {
-        case 'free_slots' :
-            return `No. of free slots for ${vehicleType} on Floor ${floor}: ${(slotsOrCount as Array<ISlot>).map(slot => slot.id)}`;
-        case 'free_count' :
-            return `Free slots for ${vehicleType} on Floor ${floor}: ${slotsOrCount}`;
-        case 'occupied_slots' :
-            return `Occupied slots for ${vehicleType} on Floor ${floor}: ${(slotsOrCount as Array<ISlot>).map(slot => slot.id)}`;
-    }
+function printSlotsData(
+  displayType: string,
+  vehicleType: string,
+  floor: string,
+  slotsOrCount?: ISlot[] | number
+) {
+  switch (displayType) {
+    case "free_slots":
+      return `Free slots for ${vehicleType} on Floor ${floor}: ${(
+        slotsOrCount as ISlot[]
+      )
+        .map((s) => s.id)
+        .join(", ")}`;
+    case "free_count":
+      return `Free slot count for ${vehicleType} on Floor ${floor}: ${slotsOrCount}`;
+    case "occupied_slots":
+      return `Occupied slots for ${vehicleType} on Floor ${floor}: ${(
+        slotsOrCount as ISlot[]
+      )
+        .map((s) => s.id)
+        .join(", ")}`;
+    default:
+      return "";
+  }
 }
